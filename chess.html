@@ -11,8 +11,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Royal Chess">
-<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
-<link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
+<link rel="icon" type="image/svg+xml" href="./icons/royal-chess.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="./icons/royal-chess.svg">
 <link rel="manifest" href="./manifest.json">
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
@@ -216,6 +216,10 @@
     white-space: nowrap;
   }
   .btn:active { transform: scale(0.97); }
+  button, input, select { transition: border-color .16s ease, background-color .16s ease, transform .16s ease, box-shadow .16s ease; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--brass-bright); outline-offset: 2px; }
+  .sq { transition: background-color .12s ease, box-shadow .12s ease; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
   .btn-secondary {
     background: #261c15;
     color: var(--cream);
@@ -656,7 +660,7 @@
 
 <!-- PWA INSTALL TOP NOTIFICATION -->
 <div id="pwa-install-banner" class="hidden" role="region" aria-label="Install app">
-  <img class="pwa-icon" src="./icons/icon-192.png" alt="Royal Chess">
+  <img class="pwa-icon" src="./icons/royal-chess.svg" alt="Royal Chess">
   <div class="pwa-text" id="pwa-banner-text">
     <b>Install Royal Chess</b>
     Play fullscreen &amp; offline as an app.
@@ -1467,6 +1471,7 @@ function startNewGame(color = 'w', syncPeer = true) {
   clockRunning = false; matchEndedByClock = false; lastSecondBeep = -1;
 
   document.getElementById('berserk-btn').classList.remove('hidden');
+  if (mode === 'P2P') persistRoomState(true);
   updatePlayerHeaders();
   renderBoard();
   renderClocks(true);
