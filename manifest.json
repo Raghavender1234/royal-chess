@@ -1,8 +1,8 @@
 {
   "id": "./chess.html",
-  "name": "Royal Staunton Wood Chess",
+  "name": "Royal Chess",
   "short_name": "Royal Chess",
-  "description": "Zero-Trace P2P & AI Chess with Tournament Clock",
+  "description": "A handcrafted wooden chessboard for private games with friends.",
   "start_url": "./chess.html",
   "scope": "./",
   "display": "standalone",
@@ -11,6 +11,7 @@
   "theme_color": "#231a14",
   "categories": ["games", "board"],
   "icons": [
+    { "src": "./icons/royal-chess.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     {
       "src": "./icons/icon-192.png",
       "sizes": "192x192",
