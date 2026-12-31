@@ -1,10 +1,11 @@
-const CACHE_NAME = 'royal-chess-pwa-v3';
+const CACHE_NAME = 'royal-chess-pwa-v4';
 
 const APP_SHELL = [
   './',
   './index.html',
   './chess.html',
   './manifest.json',
+  './icons/royal-chess.svg',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',
