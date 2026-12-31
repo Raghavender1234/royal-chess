@@ -1357,12 +1357,14 @@ function triggerBerserk() {
   else { blackMs = Math.floor(blackMs / 2); blackIncMs = 0; }
   document.getElementById('berserk-btn').classList.add('hidden');
   appendChat('Room', `Berserk activated! Clock halved with 0 increment.`);
+  if (mode === 'P2P') persistRoomState(true);
   if (mode === 'P2P' && conn && conn.open) conn.send({ type: 'BERSERK', color: playerColor, whiteMs, blackMs });
   renderClocks(true);
 }
 
 setInterval(() => {
   const now = performance.now();
+  if (mode === 'P2P') persistRoomState();
   const dt = now - lastTickTime;
   lastTickTime = now;
   if (!clockRunning || matchEndedByClock) return;
@@ -1696,6 +1698,7 @@ function executeMove(moveObj, broadcast = true) {
   renderBoard();
   renderClocks(true);
 
+  if (mode === 'P2P') persistRoomState(true);
   if (mode === 'P2P' && broadcast && conn && conn.open) {
     conn.send({ type: 'MOVE', move: moveObj, whiteMs, blackMs });
   } else if (mode === 'AI' && !game.game_over() && !matchEndedByClock && game.turn() !== playerColor) {
@@ -1765,6 +1768,7 @@ function resignGame() {
   sfx.flagFall();
   const winner = playerColor === 'w' ? 'Black' : 'White';
   document.getElementById('turn-status').textContent = `Resigned — ${winner} Wins!`;
+  if (mode === 'P2P') persistRoomState(true);
   if (mode === 'P2P' && conn && conn.open) conn.send({ type: 'RESIGN', loser: playerColor });
 }
 
@@ -1774,84 +1778,150 @@ function resignGame() {
  * ==========================================
  */
 let peer = null, conn = null;
+let activeRoomId = null;
+let lastSavedStateAt = 0;
+const ROOM_KEY_PREFIX = 'royalChessRoom:';
 
+function secureRoomId() {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return 'wood-' + Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+function roomStorageKey(id) { return ROOM_KEY_PREFIX + id; }
+function captureGameState() {
+  return { version: 1, pgn: game.pgn(), baseMinutes, incSeconds, whiteMs, blackMs,
+    whiteIncMs, blackIncMs, clockRunning, matchEndedByClock, savedAt: Date.now() };
+}
+function persistRoomState(force = false) {
+  if (!activeRoomId || mode !== 'P2P') return;
+  const now = Date.now();
+  if (!force && now - lastSavedStateAt < 1000) return;
+  lastSavedStateAt = now;
+  try { localStorage.setItem(roomStorageKey(activeRoomId), JSON.stringify(captureGameState())); } catch (_) {}
+}
+function applyGameState(state) {
+  if (!state || state.version !== 1 || typeof state.pgn !== 'string' || state.pgn.length > 20000) return false;
+  const restored = new Chess();
+  if (state.pgn && !restored.load_pgn(state.pgn)) return false;
+  game = restored;
+  baseMinutes = Number(state.baseMinutes) || 3; incSeconds = Number(state.incSeconds) || 0;
+  whiteMs = Math.max(0, Number(state.whiteMs) || 0);
+  blackMs = Math.max(0, Number(state.blackMs) || 0);
+  whiteIncMs = Math.max(0, Number(state.whiteIncMs) || 0);
+  blackIncMs = Math.max(0, Number(state.blackIncMs) || 0);
+  matchEndedByClock = !!state.matchEndedByClock;
+  clockRunning = !!state.clockRunning && !matchEndedByClock && !game.game_over();
+  lastTickTime = performance.now();
+  lastMove = null; selectedSq = null; legalTargets = [];
+  document.getElementById('tc-badge').textContent = `${baseMinutes} + ${incSeconds} Synced`;
+  renderBoard(); renderClocks(true);
+  return true;
+}
+function sendRoomState() {
+  if (conn && conn.open) conn.send({ type: 'STATE', state: captureGameState() });
+}
+function showPeerError(err) {
+  const messages = { 'unavailable-id': 'That room code is already in use. Please create a new room.',
+    'peer-unavailable': 'Room not found or host is offline. Ask the host to reopen Royal Chess.',
+    'network': 'Network connection issue. Check your internet and try again.',
+    'server-error': 'The connection service is temporarily unavailable. Please retry.' };
+  document.getElementById('p2p-status').textContent = messages[err && err.type] || 'Connection interrupted. Reconnect and try again.';
+}
 function initPeer(id = null) {
   if (peer) peer.destroy();
   peer = id ? new Peer(id) : new Peer();
+  peer.on('error', showPeerError);
+  peer.on('disconnected', () => {
+    document.getElementById('p2p-status').textContent = 'Signalling connection interrupted. Reconnecting…';
+    if (peer && !peer.destroyed) peer.reconnect();
+  });
   return peer;
 }
-
+function attachHostConnection(c) {
+  if (conn && conn !== c) { try { conn.close(); } catch (_) {} }
+  conn = c; setupConn();
+  conn.on('open', () => {
+    document.getElementById('p2p-status').textContent = 'Friend connected · game synchronised';
+    toggleMobileDrawer(false);
+    sendRoomState();
+  });
+  conn.on('close', () => {
+    if (conn === c) document.getElementById('p2p-status').textContent = 'Friend disconnected · waiting for them to return';
+  });
+  conn.on('error', showPeerError);
+}
 function createPrivateRoom() {
   sfx.init();
-  const code = 'wood-' + Math.random().toString(36).substring(2, 8);
+  const savedId = localStorage.getItem('royalChessHostRoom');
+  const code = savedId || secureRoomId();
+  activeRoomId = code;
   const p = initPeer(code);
-  document.getElementById('p2p-status').textContent = 'Opening private P2P table...';
-
+  document.getElementById('p2p-status').textContent = 'Opening private table…';
   p.on('open', id => {
-    const isWebHosted = window.location.protocol.startsWith('http');
-    const shareText = isWebHosted
-      ? `${window.location.origin}${window.location.pathname}?room=${id}`
-      : id;
-
+    localStorage.setItem('royalChessHostRoom', id);
+    const saved = localStorage.getItem(roomStorageKey(id));
+    if (saved) { try { applyGameState(JSON.parse(saved)); } catch (_) { startNewGame('w', false); } }
+    else startNewGame('w', false);
+    const shareText = window.location.protocol.startsWith('http')
+      ? `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(id)}` : id;
     document.getElementById('invite-link-input').value = shareText;
     document.getElementById('invite-box').classList.remove('hidden');
-    document.getElementById('p2p-status').innerHTML = isWebHosted
-      ? `Share link above or Room Code: <b style="color:var(--green)">${id}</b>`
-      : `Send your friend this Room Code: <b style="color:var(--green)">${id}</b>`;
-    startNewGame('w', false);
+    document.getElementById('p2p-status').textContent = 'Share the private link. Keep this app open for your friend to join.';
   });
-
-  p.on('connection', c => {
-    conn = c;
-    setupConn();
-    document.getElementById('p2p-status').innerHTML = `<span style="color:var(--green)">✓ Friend Connected! Clocks Synced.</span>`;
-    toggleMobileDrawer(false);
-    conn.on('open', () => conn.send({ type: 'NEW_GAME', hostColor: 'w', baseMinutes, incSeconds }));
-  });
+  p.on('connection', attachHostConnection);
 }
-
 function joinPrivateRoom(override = null) {
   sfx.init();
   let raw = override || document.getElementById('join-code-input').value.trim();
   if (!raw) return;
-  if (raw.includes('?room=')) raw = raw.split('?room=')[1].split('&')[0];
-
+  try { raw = decodeURIComponent(raw.split('?room=')[1]?.split('&')[0] || raw); } catch (_) {}
+  if (!/^[a-zA-Z0-9_-]{8,80}$/.test(raw)) {
+    document.getElementById('p2p-status').textContent = 'This invite link or room code is invalid.';
+    return;
+  }
+  activeRoomId = raw;
   const p = initPeer();
-  document.getElementById('p2p-status').textContent = `Joining table ${raw}...`;
+  document.getElementById('p2p-status').textContent = 'Connecting to your friend…';
   p.on('open', () => {
     conn = p.connect(raw, { reliable: true });
     conn.on('open', () => {
-      switchMode('P2P');
-      setupConn();
-      document.getElementById('p2p-status').innerHTML = `<span style="color:var(--green)">✓ Connected to Host! You play Black.</span>`;
+      switchMode('P2P'); setupConn();
+      document.getElementById('p2p-status').textContent = 'Connected · synchronising game…';
       toggleMobileDrawer(false);
     });
+    conn.on('error', showPeerError);
+    conn.on('close', () => { document.getElementById('p2p-status').textContent = 'Connection lost · reopen the invite link to reconnect'; });
   });
 }
-
 function setupConn() {
   conn.on('data', d => {
-    if (d.type === 'NEW_GAME') {
+    if (!d || typeof d !== 'object') return;
+    if (d.type === 'STATE') {
+      if (applyGameState(d.state)) {
+        playerColor = 'b'; boardFlipped = true; updatePlayerHeaders(); renderBoard(); renderClocks(true);
+        document.getElementById('p2p-status').textContent = 'Connected · game resumed';
+      }
+    } else if (d.type === 'NEW_GAME') {
       baseMinutes = d.baseMinutes; incSeconds = d.incSeconds;
-      document.getElementById('tc-badge').textContent = `${baseMinutes} + ${incSeconds} Synced`;
       startNewGame(d.hostColor === 'w' ? 'b' : 'w', false);
     } else if (d.type === 'MOVE') {
+      if (!d.move || typeof d.move.from !== 'string' || typeof d.move.to !== 'string') return;
       executeMove(d.move, false);
-      whiteMs = d.whiteMs; blackMs = d.blackMs;
-      lastTickTime = performance.now();
-      renderClocks(true);
+      whiteMs = Math.max(0, Number(d.whiteMs) || 0); blackMs = Math.max(0, Number(d.blackMs) || 0);
+      lastTickTime = performance.now(); renderClocks(true);
     } else if (d.type === 'BERSERK') {
-      whiteMs = d.whiteMs; blackMs = d.blackMs;
-      if (d.color === 'w') whiteIncMs = 0; else blackIncMs = 0;
+      whiteMs = Math.max(0, Number(d.whiteMs) || 0); blackMs = Math.max(0, Number(d.blackMs) || 0);
+      if (d.color === 'w') whiteIncMs = 0; else if (d.color === 'b') blackIncMs = 0;
       renderClocks(true);
     } else if (d.type === 'RESIGN') {
       clockRunning = false; matchEndedByClock = true; sfx.flagFall();
-      document.getElementById('turn-status').textContent = `Opponent Resigned — You Win!`;
-    } else if (d.type === 'CHAT') {
-      appendChat('Friend', d.text);
+      document.getElementById('turn-status').textContent = 'Opponent Resigned — You Win!';
+    } else if (d.type === 'CHAT' && typeof d.text === 'string') {
+      appendChat('Friend', d.text.slice(0, 500));
     }
   });
 }
+
 
 function copyInviteLink() {
   const inp = document.getElementById('invite-link-input');
@@ -1876,7 +1946,10 @@ function appendChat(sender, text) {
   const box = document.getElementById('chat-log');
   const div = document.createElement('div');
   div.className = 'chat-msg';
-  div.innerHTML = `<b>[${sender}]:</b> ${text.replace(/</g, '&lt;')}`;
+  const label = document.createElement('b');
+  label.textContent = `[${sender}]: `;
+  div.appendChild(label);
+  div.appendChild(document.createTextNode(String(text).slice(0, 500)));
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
 }
